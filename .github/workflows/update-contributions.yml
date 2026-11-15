@@ -1,9 +1,9 @@
 name: Update GitHub contributions
 
 on:
+  # Refresh locally with node scripts/update-github-contributions.mjs.
+  # Keep manual dispatch for use after the account restriction is resolved.
   workflow_dispatch:
-  schedule:
-    - cron: '17 */6 * * *'
 
 permissions:
   contents: write

@@ -52,7 +52,7 @@ test('homepage labels the GitHub summary as contributions rather than active day
     assert.doesNotMatch(html, /data-coding-days/);
 });
 
-test('scheduled contribution sync requires the personal contribution token', () => {
+test('manual contribution sync retains the personal contribution token', () => {
     const workflow = fs.readFileSync('.github/workflows/update-contributions.yml', 'utf8');
     assert.match(workflow, /GH_TOKEN:\s*\$\{\{ secrets\.CONTRIBUTIONS_PAT \}\}/);
     assert.doesNotMatch(workflow, /GH_TOKEN:\s*\$\{\{ secrets\.GITHUB_TOKEN \}\}/);

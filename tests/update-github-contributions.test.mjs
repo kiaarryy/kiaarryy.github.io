@@ -3,8 +3,56 @@ import assert from 'node:assert/strict';
 import {
     buildPeriodSpec,
     createSnapshot,
-    normalizeCalendar
+    normalizeCalendar,
+    requestGraphQL
 } from '../scripts/update-github-contributions.mjs';
+
+test('local queries use gh stored authentication and pass GraphQL through stdin', async () => {
+    const variables = { login: 'example', from: '2026-01-01', to: '2026-01-02' };
+    const expected = { data: { user: { contributionsCollection: {} } } };
+    const payload = await requestGraphQL({ variables }, (command, args, options) => {
+        assert.equal(command, 'gh');
+        assert.deepEqual(args, ['api', '--hostname', 'github.com', 'graphql', '--input', '-']);
+        assert.deepEqual(JSON.parse(options.input).variables, variables);
+        assert.equal(options.shell, undefined);
+        assert.equal(options.windowsHide, true);
+        return { status: 0, stdout: JSON.stringify(expected) };
+    });
+    assert.deepEqual(payload, expected);
+});
+
+test('failed CLI authentication stops the query without exposing stderr', async () => {
+    await assert.rejects(
+        requestGraphQL({ variables: {} }, () => ({ status: 1, stderr: 'private diagnostics' })),
+        (error) => {
+            assert.match(error.message, /gh auth status/);
+            assert.doesNotMatch(error.message, /private diagnostics/);
+            return true;
+        }
+    );
+});
+
+test('CLI GraphQL errors are rejected even when the process succeeds', async () => {
+    await assert.rejects(
+        requestGraphQL({ variables: {} }, () => ({
+            status: 0,
+            stdout: JSON.stringify({ errors: [{ message: 'Resource not accessible' }] })
+        })),
+        /GitHub GraphQL error: Resource not accessible/
+    );
+});
+
+test('explicit token authentication retains the HTTP path', async (t) => {
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        assert.equal(url, 'https://api.github.com/graphql');
+        assert.equal(options.headers.authorization, 'Bearer test-placeholder');
+        return { ok: true, json: async () => ({ data: { user: {} } }) };
+    });
+    const result = await requestGraphQL({ token: 'test-placeholder', variables: {} }, () => {
+        assert.fail('gh must not be launched when a token is supplied');
+    });
+    assert.deepEqual(result, { data: { user: {} } });
+});
 
 const calendar2026 = {
     totalContributions: 5,

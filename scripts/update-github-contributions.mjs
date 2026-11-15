@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const GRAPHQL_URL = 'https://api.github.com/graphql';
@@ -84,30 +85,53 @@ export function createSnapshot({ login, generatedAt, calendars }) {
     };
 }
 
+export async function requestGraphQL({ token, variables }, runGh = spawnSync) {
+    const body = JSON.stringify({ query: QUERY, variables });
+    let payload;
+    if (!token) {
+        // Let gh use its credential store; never extract a token into arguments or files.
+        const result = runGh('gh', ['api', '--hostname', 'github.com', 'graphql', '--input', '-'], {
+            input: body,
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: 60000,
+            maxBuffer: 4 * 1024 * 1024
+        });
+        if (result.error || result.status !== 0) {
+            throw new Error(`GitHub CLI query failed (${result.error?.code || result.status}). Check network access and run gh auth status --hostname github.com; use gh auth login if needed.`);
+        }
+        payload = JSON.parse(result.stdout);
+    } else {
+        const response = await fetch(GRAPHQL_URL, {
+            method: 'POST',
+            headers: {
+                accept: 'application/vnd.github+json',
+                authorization: `Bearer ${token}`,
+                'content-type': 'application/json',
+                'user-agent': 'kiaarryy-github-pages-contribution-sync'
+            },
+            body,
+            signal: AbortSignal.timeout(60000)
+        });
+
+        if (!response.ok) {
+            throw new Error(`GitHub GraphQL request failed with HTTP ${response.status}`);
+        }
+        payload = await response.json();
+    }
+    if (payload.errors?.length) {
+        throw new Error(`GitHub GraphQL error: ${payload.errors.map((error) => error.message).join('; ')}`);
+    }
+    return payload;
+}
+
 async function fetchCalendar({ token, login, year, now }) {
     const period = buildPeriodSpec(year, now);
     const from = `${period.from}T00:00:00.000Z`;
     const to = year === now.getUTCFullYear()
         ? now.toISOString()
         : `${period.to}T23:59:59.999Z`;
-    const response = await fetch(GRAPHQL_URL, {
-        method: 'POST',
-        headers: {
-            accept: 'application/vnd.github+json',
-            authorization: `Bearer ${token}`,
-            'content-type': 'application/json',
-            'user-agent': 'kiaarryy-github-pages-contribution-sync'
-        },
-        body: JSON.stringify({ query: QUERY, variables: { login, from, to } })
-    });
-
-    if (!response.ok) {
-        throw new Error(`GitHub GraphQL request failed with HTTP ${response.status}`);
-    }
-    const payload = await response.json();
-    if (payload.errors?.length) {
-        throw new Error(`GitHub GraphQL error: ${payload.errors.map((error) => error.message).join('; ')}`);
-    }
+    const payload = await requestGraphQL({ token, variables: { login, from, to } });
     const collection = payload.data?.user?.contributionsCollection;
     const calendar = collection?.contributionCalendar;
     if (!calendar) throw new Error(`No contribution calendar returned for ${login}`);
@@ -131,7 +155,6 @@ export async function updateSnapshot({
     years,
     now = new Date()
 }) {
-    if (!token) throw new Error('GH_TOKEN or GITHUB_TOKEN is required');
     if (!login) throw new Error('GITHUB_LOGIN is required');
 
     const calendars = [];
@@ -172,6 +195,8 @@ async function main() {
     const activeDays = current.contributions.filter((day) => day.count > 0).length;
     console.log(JSON.stringify({
         changed: result.changed,
+        generatedAt: result.snapshot.generatedAt,
+        outputPath,
         total: result.snapshot.total,
         activeDays,
         restricted: current.restricted
